@@ -198,8 +198,8 @@
           </button>
         </template>
       </div>
-      <!-- Thumbnails -->
-      <div class="flex gap-2 overflow-x-auto pb-1">
+      <!-- Thumbnails (only shown if more than 1 image) -->
+      <div class="flex gap-2 overflow-x-auto pb-1" x-show="allImages.length > 1">
         <template x-for="(img, i) in allImages" :key="i">
           <button @click="currentImageIndex = i"
                   :class="currentImageIndex === i ? 'thumb-active' : ''"
@@ -620,9 +620,23 @@
 
 <script src="products.js"></script>
 <script>
+function getCleanImageKey(url) {
+  if (!url || typeof url !== 'string') return '';
+  try {
+    const clean = url.split('?')[0].split('#')[0];
+    const parts = clean.split('/');
+    return parts[parts.length - 1].toLowerCase();
+  } catch (e) {
+    return url.toLowerCase().trim();
+  }
+}
+
 function optimizeCloudinary(url, width = 1200) {
   if (!url || typeof url !== 'string') return url;
   if (url.includes('res.cloudinary.com') && url.includes('/image/upload/')) {
+    if (/\/image\/upload\/[^/]+\//.test(url) && (url.includes('f_auto') || url.includes('q_auto') || url.includes('w_'))) {
+      return url.replace(/\/image\/upload\/[^/]+\//, `/image/upload/f_auto,q_auto,w_${width},c_limit/`);
+    }
     if (!url.includes('/f_auto') && !url.includes('/q_auto')) {
       return url.replace('/image/upload/', `/image/upload/f_auto,q_auto,w_${width},c_limit/`);
     }
@@ -660,18 +674,31 @@ function productPage() {
 
     get allImages() {
       const imgs = [];
-      // Use gallery array (which is the correct DB field)
-      if (Array.isArray(this.product.gallery) && this.product.gallery.length) {
+      const seen = new Set();
+
+      // 1. Primary main image goes first
+      if (this.product.image_url) {
+        const key = getCleanImageKey(this.product.image_url);
+        const opt = optimizeCloudinary(this.product.image_url, 1200);
+        if (key && opt) {
+          seen.add(key);
+          imgs.push(opt);
+        }
+      }
+
+      // 2. Additional gallery images follow (strictly deduplicated)
+      if (Array.isArray(this.product.gallery)) {
         this.product.gallery.forEach(url => {
-          const opt = optimizeCloudinary(url, 1200);
-          if (opt && !imgs.includes(opt)) imgs.push(opt);
+          if (!url) return;
+          const key = getCleanImageKey(url);
+          if (key && !seen.has(key)) {
+            seen.add(key);
+            const opt = optimizeCloudinary(url, 1200);
+            if (opt) imgs.push(opt);
+          }
         });
       }
-      // Always ensure image_url is first (if not already in gallery)
-      if (this.product.image_url) {
-        const optMain = optimizeCloudinary(this.product.image_url, 1200);
-        if (!imgs.includes(optMain)) imgs.unshift(optMain);
-      }
+
       return imgs.length ? imgs : ['logo.jpeg'];
     },
 
