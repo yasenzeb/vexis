@@ -57,27 +57,43 @@ function shippingForGovernorate(rawGov) {
 }
 
 // Unit price read from the products table (mirrors calcPrice() in product.html)
+// Returns a finite number, or null when the product row is unusable.
 function serverUnitPrice(product) {
-  const base  = Number(product.price || 0);
+  const base  = Number(product.price);
   const type  = product.discount_type || 'none';
-  const value = Number(product.discount_value || 0);
-  if (!type || type === 'none' || !value) return base;
+  const value = product.discount_value === null || product.discount_value === undefined ? 0 : Number(product.discount_value);
+  if (!Number.isFinite(base) || base < 0) return null;
+  if (!type || type === 'none') return base;
+  if (!Number.isFinite(value) || value < 0) return null;
   if (type === 'amount')  return Math.max(base - value, 0);
-  if (type === 'percent') return Math.max(Math.round(base - (base * value / 100)), 0);
+  if (type === 'percent') {
+    // نسبة فوق 100 أو غير رقمية = بيانات منتج خاطئة، لا نبيع بسعر غلط
+    if (value > 100) return null;
+    return Math.max(Math.round(base - (base * value / 100)), 0);
+  }
   return base;
 }
 
+// Telegram HTML: كل نص يأتي من العميل يجب أن يُهرَّب قبل parse_mode=HTML
+function tgEsc(s) {
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 // Promo codes are validated here, never in the browser
+// Exact match only: a code is compared as a normalised string, so "%" or "_"
+// cannot act as a wildcard and pull back an arbitrary active code.
 async function resolvePromo(rawCode, subtotal) {
   const code = String(rawCode || '').trim().toUpperCase();
   if (!code) return { discount: 0, promo: null };
   const { data, error } = await supabase
     .from('promocodes')
     .select('code, discount_type, discount_value, min_spend, is_active, expiry_date')
-    .ilike('code', code)
-    .limit(1);
+    .limit(500);
   if (error) throw error;
-  const row = Array.isArray(data) ? data[0] : null;
+  const row = (data || []).find(r => String(r.code || '').trim().toUpperCase() === code) || null;
   if (!row) return { discount: 0, promo: null, error: 'كود الخصم غير صحيح.' };
   if (row.is_active === false) return { discount: 0, promo: null, error: 'هذا الكود غير مفعّل حالياً.' };
   if (row.expiry_date && new Date(row.expiry_date) < new Date()) return { discount: 0, promo: null, error: 'هذا الكود منتهي الصلاحية.' };
@@ -193,7 +209,9 @@ async function sendTelegram(message, replyMarkup = null) {
 
   const body = { chat_id: chatId, text: message, parse_mode: 'HTML' };
   if (replyMarkup) body.reply_markup = replyMarkup;
-  const payload = JSON.stringify(body);
+  const plainBody = { chat_id: chatId, text: String(message).replace(/<[^>]*>/g, '') };
+  if (replyMarkup) plainBody.reply_markup = replyMarkup;
+  let payload = JSON.stringify(body);
   const deadline = Date.now() + 4500; // total budget for this notification
 
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -212,7 +230,16 @@ async function sendTelegram(message, replyMarkup = null) {
         return true;
       }
       console.error(`[Telegram] HTTP ${resp.status} (attempt ${attempt}):`, text.slice(0, 500));
-      if (resp.status >= 400 && resp.status < 500) return false;
+
+      // 400 غالباً معناها HTML غير صالح من نص العميل: نعيد مرة واحدة كنص عادي بدون parse_mode
+      if (resp.status === 400 && body.parse_mode) {
+        console.error('[Telegram] retrying as plain text (HTML parse failed)');
+        delete body.parse_mode;
+        payload = JSON.stringify(plainBody);
+        continue;
+      }
+      // 429 = محاولة أخرى، لا نعتبرها نهائية
+      if (resp.status !== 429 && resp.status >= 400 && resp.status < 500) return false;
     } catch (e) {
       console.error(`[Telegram] attempt ${attempt} failed:`, e.name, e.message);
     }
@@ -302,6 +329,14 @@ export default async function handler(req, res) {
       if (!product) {
         return res.status(400).json({ success: false, error: 'أحد المنتجات في السلة لم يعد متوفراً. برجاء تحديث السلة والمحاولة مرة أخرى.' });
       }
+      const unitPrice = serverUnitPrice(product);
+      // سعر غير صالح (فاضي، نص، أو خصم نسبة فوق 100) = لا نبيع بسعر غلط
+      if (unitPrice === null || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+        console.error('[API /checkout] invalid product pricing for', itemId, {
+          price: product.price, discount_type: product.discount_type, discount_value: product.discount_value,
+        });
+        return res.status(400).json({ success: false, error: 'سعر أحد المنتجات غير صحيح. برجاء التواصل مع المتجر.' });
+      }
       safeItems.push({
         id:         itemId,
         name:       String(product.name || '').substring(0, 200),
@@ -309,12 +344,15 @@ export default async function handler(req, res) {
         qty:        Math.max(1, Math.min(99, parseInt(item.qty || item.quantity) || 1)),
         size:       item.size  ? String(item.size).substring(0, 10)  : null,
         color:      item.color ? String(item.color).substring(0, 50) : null,
-        finalPrice: serverUnitPrice(product),
+        finalPrice: unitPrice,
         cost_price: Number(product.cost_price || 0)
       });
     }
 
     const calcSubtotal   = safeItems.reduce((sum, i) => sum + i.finalPrice * i.qty, 0);
+    if (!Number.isFinite(calcSubtotal) || calcSubtotal <= 0) {
+      return res.status(400).json({ success: false, error: 'إجمالي الطلب غير صحيح. برجاء تحديث السلة والمحاولة مرة أخرى.' });
+    }
     const parsedShipping = Math.max(0, shippingForGovernorate(rawGov));
 
     const promoResult = await resolvePromo(promoCode, calcSubtotal);
@@ -340,6 +378,9 @@ export default async function handler(req, res) {
 
     const parsedDiscount = Math.max(0, Math.round((promoResult.discount || 0) + firstOrderDiscount));
     const parsedTotal    = Math.max(0, Math.round(calcSubtotal - parsedDiscount + parsedShipping));
+    if (!Number.isFinite(parsedTotal) || parsedTotal <= 0) {
+      return res.status(400).json({ success: false, error: 'إجمالي الطلب غير صحيح. برجاء تحديث السلة والمحاولة مرة أخرى.' });
+    }
     const orderNumber    = generateOrderNumber();
 
     // علامة يراها الأدمن في الطلب: خصم أول طلب مطبّق
@@ -384,8 +425,9 @@ export default async function handler(req, res) {
     });
 
     // Telegram notification
+    // كل ما يأتي من العميل يُهرَّب هنا: علامة < أو & في الاسم أو العنوان كانت توقف التنبيه بالكامل
     const itemsText = safeItems
-      .map(i => `• ${i.name} [${i.size || 'N/A'}] ×${i.qty} = EGP ${i.finalPrice * i.qty}`)
+      .map(i => `• ${tgEsc(i.name)} [${tgEsc(i.size || 'N/A')}] ×${i.qty} = EGP ${i.finalPrice * i.qty}`)
       .join('\n');
 
     const inlineKeyboard = {
@@ -408,12 +450,12 @@ export default async function handler(req, res) {
     const telegramOk = await sendTelegram(
       `━━━━━━━━━━━━━━ 🛒 <b>طلب جديد!</b> ━━━━━━━━━━━━━━\n` +
       `🆔 <b>رقم الطلب:</b> <code>${orderNumber}</code>\n` +
-      `👤 <b>العميل:</b> ${name}\n` +
-      `📞 <b>الهاتف:</b> ${phone}\n` +
-      `📍 <b>المحافظة:</b> ${gov}\n` +
-      `🏠 <b>العنوان:</b> ${address}\n` +
-      `💳 <b>طريقة الدفع:</b> ${payment === 'cod' ? 'الدفع عند الاستلام (COD)' : payment}\n` +
-      `📝 <b>ملاحظات:</b> ${notes || 'لا يوجد'}\n\n` +
+      `👤 <b>العميل:</b> ${tgEsc(name)}\n` +
+      `📞 <b>الهاتف:</b> ${tgEsc(phone)}\n` +
+      `📍 <b>المحافظة:</b> ${tgEsc(gov)}\n` +
+      `🏠 <b>العنوان:</b> ${tgEsc(address)}\n` +
+      `💳 <b>طريقة الدفع:</b> ${payment === 'cod' ? 'الدفع عند الاستلام (COD)' : tgEsc(payment)}\n` +
+      `📝 <b>ملاحظات:</b> ${tgEsc(notes || 'لا يوجد')}\n\n` +
       `📦 <b>المنتجات:</b>\n${itemsText}\n\n` +
       `💰 <b>المجموع:</b> EGP ${calcSubtotal}\n` +
       discountLine +
