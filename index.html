@@ -49,6 +49,8 @@
 <!-- Fonts & Icons -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Color+Emoji&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Anton&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Montserrat:wght@400;600;700;800;900&display=swap" rel="stylesheet"/>
 <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet"/>
 <script src="https://cdn.tailwindcss.com"></script>
@@ -138,9 +140,71 @@
     background: linear-gradient(180deg, rgba(0,0,0,0.40) 0%, rgba(0,0,0,0.65) 45%, rgba(0,0,0,0.98) 100%),
                 radial-gradient(ellipse at center, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.85) 100%);
   }
+
+/* ===== VEXIS welcome offer — start ===== */
+#vx-welcome{position:fixed;inset:0;z-index:9999;display:none;align-items:center;justify-content:center;padding:18px;
+  background:rgba(0,0,0,.62);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);overflow-y:auto}
+#vx-welcome.vx-open{display:flex;animation:vxFade .25s ease both}
+@keyframes vxFade{from{opacity:0}to{opacity:1}}
+.vx-card{position:relative;width:100%;max-width:410px;background:#0a0a0c;color:#fff;border:1px solid #26262b;
+  border-radius:16px;overflow:hidden;box-shadow:0 26px 70px rgba(0,0,0,.55);
+  animation:vxRise .35s cubic-bezier(.16,1,.3,1) both;margin:auto}
+@keyframes vxRise{from{opacity:0;transform:translateY(14px) scale(.98)}to{opacity:1;transform:none}}
+.vx-banner{height:150px;background:#000 url('https://vexis1.store/logo.jpeg') center/58% auto no-repeat;border-bottom:1px solid #26262b}
+.vx-body{padding:22px 22px 24px;text-align:center}
+.vx-label{font-family:'Montserrat','Cairo',sans-serif;font-weight:700;font-size:10.5px;letter-spacing:.2em;
+  text-transform:uppercase;color:#a1a1aa;margin:0 0 12px}
+.vx-head{font-family:'Anton','Montserrat','Cairo','Noto Color Emoji',sans-serif;font-weight:400;text-transform:uppercase;
+  font-size:29px;line-height:1.06;letter-spacing:.005em;margin:0;color:#fff}
+.vx-head .vx-mark{display:inline-block;background:#fff;color:#000;padding:1px 7px 2px;margin-top:6px;white-space:nowrap}
+.vx-strip{margin:18px 0 18px;border:1px solid #3f3f46;border-radius:8px;padding:11px 10px;
+  font-family:'Montserrat','Cairo',sans-serif;font-weight:700;font-size:9.5px;letter-spacing:.13em;
+  text-transform:uppercase;color:#e4e4e7;line-height:1.5}
+.vx-strip span{color:#52525b;padding:0 4px}
+.vx-code-wrap{margin:16px 0 0}
+.vx-code-label{font-family:'Montserrat','Cairo',sans-serif;font-weight:700;font-size:9.5px;letter-spacing:.22em;
+  text-transform:uppercase;color:#a1a1aa;margin:0 0 7px}
+.vx-code{display:inline-block;border:1px dashed #52525b;border-radius:8px;padding:8px 16px;
+  font-family:'Montserrat','Cairo',sans-serif;font-weight:900;font-size:16px;letter-spacing:.22em;
+  color:#fff;background:#141418;text-transform:uppercase}
+.vx-code-note{margin:8px 0 0;font-size:10.5px;color:#a1a1aa;letter-spacing:.02em;line-height:1.5}
+.vx-btn{display:block;width:100%;background:#fff;color:#000;border:0;border-radius:12px;padding:16px 18px;
+  font-family:'Montserrat','Cairo',sans-serif;font-weight:900;font-size:13px;letter-spacing:.16em;text-transform:uppercase;
+  cursor:pointer;transition:background .18s,transform .18s}
+.vx-btn:hover{background:#e4e4e7}
+.vx-btn:active{transform:scale(.99)}
+.vx-btn:focus{outline:none}
+.vx-btn:focus-visible{outline:2px solid #fff;outline-offset:3px}
+.vx-x{position:absolute;top:12px;right:12px;width:34px;height:34px;border:0;border-radius:50%;
+  background:rgba(255,255,255,.16);color:#fff;font-size:18px;line-height:34px;text-align:center;cursor:pointer;
+  -webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
+.vx-x:hover{background:rgba(255,255,255,.3)}
+.vx-card:focus{outline:none}
+@media (max-width:420px){.vx-banner{height:128px}.vx-body{padding:20px 16px 22px}.vx-head{font-size:22px}.vx-head .vx-mark{padding:1px 5px 2px}.vx-strip{font-size:9px;letter-spacing:.08em}.vx-btn{padding:15px 14px}.vx-code{font-size:14px;padding:7px 13px}}
+@media (prefers-reduced-motion:reduce){#vx-welcome.vx-open,.vx-card{animation:none}}
+/* ===== VEXIS welcome offer — end ===== */
 </style>
 </head>
 <body class="bg-white text-zinc-900 antialiased selection:bg-black selection:text-white" x-data="store()" x-init="init()">
+<!-- ===== VEXIS welcome offer — start ===== -->
+<div id="vx-welcome" role="dialog" aria-modal="true" aria-labelledby="vx-title">
+  <div class="vx-card" tabindex="-1">
+    <div class="vx-banner" role="img" aria-label="VEXIS"></div>
+    <button class="vx-x" type="button" aria-label="Close" data-vx-close>&times;</button>
+    <div class="vx-body">
+      <p class="vx-label">VEXIS | First Order</p>
+      <h2 class="vx-head" id="vx-title">Get Your Offer Now 💪🏻<br><span class="vx-mark">-10% On Your First Order</span></h2>
+      <div class="vx-code-wrap">
+        <p class="vx-code-label">Use Code</p>
+        <span class="vx-code">VEXIS10</span>
+        <p class="vx-code-note">Or let it apply itself: first-order 10% is automatic at checkout</p>
+      </div>
+      <div class="vx-strip">10% Off 1st Order<span>+</span>Cash On Delivery<span>+</span>Nationwide Shipping</div>
+      <button class="vx-btn" type="button" data-vx-close>Shop Now</button>
+    </div>
+  </div>
+</div>
+<!-- ===== VEXIS welcome offer — end ===== -->
 
 <!-- ============================================== -->
 <!-- TOP ANNOUNCEMENT MARQUEE (Black Athletic Bar)  -->
@@ -638,5 +702,36 @@ function store() {
 }
 </script>
 
+<!-- ===== VEXIS welcome offer — start ===== -->
+<script>
+(function(){
+  var KEY = 'vexis_welcome_offer_v1';
+  var el  = document.getElementById('vx-welcome');
+  if (!el) return;
+  try { if (localStorage.getItem(KEY)) return; } catch(e){}
+  var card = el.querySelector('.vx-card');
+  var lastFocus = null;
+  function open(){
+    el.classList.add('vx-open');
+    document.documentElement.style.overflow = 'hidden';
+    lastFocus = document.activeElement;
+    if (card) card.focus();
+  }
+  function close(){
+    el.classList.remove('vx-open');
+    document.documentElement.style.overflow = '';
+    try { localStorage.setItem(KEY, String(Date.now())); } catch(e){}
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+  el.addEventListener('click', function(e){
+    if (e.target.closest('[data-vx-close]') || e.target === el) close();
+  });
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape' && el.classList.contains('vx-open')) close();
+  });
+  setTimeout(open, 700);
+})();
+</script>
+<!-- ===== VEXIS welcome offer — end ===== -->
 </body>
 </html>

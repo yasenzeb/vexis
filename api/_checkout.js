@@ -1,6 +1,7 @@
 // api/_checkout.js — إنشاء طلب جديد
 import { createClient } from '@supabase/supabase-js';
 import { setCorsHeaders, isRateLimited, safeError } from './_auth.js';
+import { FIRST_ORDER_PERCENT, isFirstOrderPhone } from './_first-order.js';
 
 const supabase = createClient(
   process.env.SUPABASE_URL,
@@ -320,9 +321,31 @@ export default async function handler(req, res) {
     if (promoResult.error) {
       return res.status(400).json({ success: false, error: promoResult.error });
     }
-    const parsedDiscount = Math.max(0, Math.round(promoResult.discount || 0));
+    // خصم أول طلب: تلقائي، بدون كود، ولا يجتمع مع كود خصم يدوي
+    let firstOrderApplied  = false;
+    let firstOrderDiscount = 0;
+    if (!promoResult.promo) {
+      try {
+        firstOrderApplied = await isFirstOrderPhone(supabase, phone);
+        if (firstOrderApplied) {
+          firstOrderDiscount = Math.round(calcSubtotal * FIRST_ORDER_PERCENT / 100);
+        }
+      } catch (firstOrderErr) {
+        // فشل الفحص لا يجب أن يمنع الطلب: يُسجّل الطلب بدون خصم أول طلب
+        console.error('[FirstOrder] eligibility check failed:', firstOrderErr.message);
+        firstOrderApplied  = false;
+        firstOrderDiscount = 0;
+      }
+    }
+
+    const parsedDiscount = Math.max(0, Math.round((promoResult.discount || 0) + firstOrderDiscount));
     const parsedTotal    = Math.max(0, Math.round(calcSubtotal - parsedDiscount + parsedShipping));
     const orderNumber    = generateOrderNumber();
+
+    // علامة يراها الأدمن في الطلب: خصم أول طلب مطبّق
+    const notesForOrder = firstOrderApplied
+      ? `[خصم أول طلب ${FIRST_ORDER_PERCENT}%] ${notes}`.trim()
+      : notes;
 
     const { data, error } = await supabase
       .from('orders')
@@ -332,7 +355,7 @@ export default async function handler(req, res) {
         phone:          phone.substring(0, 20),
         governorate:    gov.substring(0, 50),
         address:        address.substring(0, 500),
-        notes:          notes ? notes.substring(0, 500) : null,
+        notes:          notesForOrder ? notesForOrder.substring(0, 500) : null,
         payment_method: payment,
         items:          safeItems,
         subtotal:       calcSubtotal,
@@ -378,7 +401,9 @@ export default async function handler(req, res) {
       ]
     };
 
-    const discountLine = parsedDiscount > 0 ? `🏷️ <b>الخصم:</b> -EGP ${parsedDiscount}\n` : '';
+    const discountLine = parsedDiscount > 0
+      ? `🏷️ <b>الخصم:</b> -EGP ${parsedDiscount}${firstOrderApplied ? ` (أول طلب ${FIRST_ORDER_PERCENT}%)` : ''}\n`
+      : '';
 
     const telegramOk = await sendTelegram(
       `━━━━━━━━━━━━━━ 🛒 <b>طلب جديد!</b> ━━━━━━━━━━━━━━\n` +
@@ -402,7 +427,9 @@ export default async function handler(req, res) {
     const waItemsList = safeItems
       .map(i => `• *${i.name}* [${i.size || 'N/A'}] ×${i.qty} — EGP ${i.finalPrice * i.qty}`)
       .join('\n');
-    const waDiscountText = parsedDiscount > 0 ? `\n🏷️ *الخصم:* -EGP ${parsedDiscount}` : '';
+    const waDiscountText = parsedDiscount > 0
+      ? `\n🏷️ *الخصم:* -EGP ${parsedDiscount}${firstOrderApplied ? ` (أول طلب ${FIRST_ORDER_PERCENT}%)` : ''}`
+      : '';
     const cleanCustomerPhone = (phone || '').toString().replace(/\D/g, '');
     const directChatUrl = cleanCustomerPhone.startsWith('01') ? `https://wa.me/2${cleanCustomerPhone}` : `https://wa.me/${cleanCustomerPhone}`;
 
@@ -459,6 +486,8 @@ export default async function handler(req, res) {
       discount:     parsedDiscount,
       shipping:     parsedShipping,
       total:        parsedTotal,
+      first_order:            firstOrderApplied,
+      first_order_discount:   firstOrderDiscount,
       notifications: {
         telegram:         telegramOk === true,
         whatsapp_receipt: waReceiptOk === true,
