@@ -37,6 +37,57 @@ const GOV_NAMES = {
   new_valley: 'الوادي الجديد'
 };
 
+// ── Shipping (server-side; must mirror updateShipping() in checkout.html) ──
+const SHIPPING_BY_GOV = {
+  cairo: 75, giza: 75,
+  alex: 85, qalyubia: 85, monufia: 85, gharbia: 85, dakahlia: 85, sharqia: 85, kafr_el_sheikh: 85, damietta: 85, beheira: 85, ismailia: 85, port_said: 85, suez: 85,
+  fayoum: 95, beni_suef: 95, minya: 95, asyut: 95, sohag: 95, qena: 95, luxor: 95, aswan: 95,
+  north_sinai: 145, south_sinai: 145, red_sea: 145, matrouh: 145, new_valley: 145
+};
+
+function shippingForGovernorate(rawGov) {
+  const key = String(rawGov || '').trim().toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(SHIPPING_BY_GOV, key)) return SHIPPING_BY_GOV[key];
+  const arabic = String(rawGov || '').trim();
+  for (const [k, v] of Object.entries(GOV_NAMES)) {
+    if (v === arabic) return SHIPPING_BY_GOV[k] ?? 0;
+  }
+  return 0;
+}
+
+// Unit price read from the products table (mirrors calcPrice() in product.html)
+function serverUnitPrice(product) {
+  const base  = Number(product.price || 0);
+  const type  = product.discount_type || 'none';
+  const value = Number(product.discount_value || 0);
+  if (!type || type === 'none' || !value) return base;
+  if (type === 'amount')  return Math.max(base - value, 0);
+  if (type === 'percent') return Math.max(Math.round(base - (base * value / 100)), 0);
+  return base;
+}
+
+// Promo codes are validated here, never in the browser
+async function resolvePromo(rawCode, subtotal) {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code) return { discount: 0, promo: null };
+  const { data, error } = await supabase
+    .from('promocodes')
+    .select('code, discount_type, discount_value, min_spend, is_active, expiry_date')
+    .ilike('code', code)
+    .limit(1);
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) return { discount: 0, promo: null, error: 'كود الخصم غير صحيح.' };
+  if (row.is_active === false) return { discount: 0, promo: null, error: 'هذا الكود غير مفعّل حالياً.' };
+  if (row.expiry_date && new Date(row.expiry_date) < new Date()) return { discount: 0, promo: null, error: 'هذا الكود منتهي الصلاحية.' };
+  const min = Number(row.min_spend || 0);
+  if (min > 0 && subtotal < min) return { discount: 0, promo: null, error: `الحد الأدنى للطلب لاستخدام هذا الكود هو EGP ${min}.` };
+  const value = Number(row.discount_value || 0);
+  const raw   = row.discount_type === 'percent' ? Math.round(subtotal * value / 100) : value;
+  const discount = Math.min(Math.max(0, Math.round(raw)), subtotal);
+  return { discount, promo: { code: row.code, discount_type: row.discount_type, discount_value: value } };
+}
+
 function generateOrderNumber() {
   const d = new Date();
   const date = d.toISOString().slice(0, 10).replace(/-/g, '');
@@ -48,7 +99,10 @@ function generateOrderNumber() {
 async function sendWhatsAppReceipt(orderData) {
   const waServiceUrl    = process.env.WA_SERVICE_URL;
   const waServiceSecret = process.env.WA_API_SECRET;
-  if (!waServiceUrl || !waServiceSecret) return; // silent skip if not configured
+  if (!waServiceUrl || !waServiceSecret) {
+    console.error('[WA] Receipt skipped: WA_SERVICE_URL / WA_API_SECRET are not configured');
+    return false;
+  }
 
   try {
     const res = await fetch(`${waServiceUrl}/send-order`, {
@@ -58,13 +112,27 @@ async function sendWhatsAppReceipt(orderData) {
         'x-api-secret':  waServiceSecret,
       },
       body: JSON.stringify(orderData),
-      signal: AbortSignal.timeout(8000), // 8 seconds max
+      signal: AbortSignal.timeout(5000),
     });
-    const data = await res.json();
-    if (!data.success) console.warn('[WA] Send failed:', data.error);
-    else console.log('[WA] ✅ Receipt sent to', orderData.phone);
+
+    const text = await res.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch (e) {}
+
+    if (!res.ok) {
+      console.error(`[WA] Receipt failed: HTTP ${res.status}`, text.slice(0, 400));
+      return false;
+    }
+    if (data && data.success === false) {
+      console.error('[WA] Receipt rejected by service:', String(data.error || text).slice(0, 400));
+      return false;
+    }
+
+    console.log('[WA] Receipt accepted for', orderData.phone);
+    return true;
   } catch (err) {
-    console.warn('[WA] Service unreachable (non-blocking):', err.message);
+    console.error('[WA] Receipt request failed:', err.name, err.message);
+    return false;
   }
 }
 
@@ -72,10 +140,13 @@ async function sendWhatsAppReceipt(orderData) {
 async function sendWhatsAppAdmin(orderData, message) {
   const waServiceUrl    = process.env.WA_SERVICE_URL;
   const waServiceSecret = process.env.WA_API_SECRET;
-  if (!waServiceUrl || !waServiceSecret) return;
+  if (!waServiceUrl || !waServiceSecret) {
+    console.error('[WA Admin] Alert skipped: WA_SERVICE_URL / WA_API_SECRET are not configured');
+    return false;
+  }
 
   try {
-    await fetch(`${waServiceUrl}/send-admin-order`, {
+    const res = await fetch(`${waServiceUrl}/send-admin-order`, {
       method:  'POST',
       headers: {
         'Content-Type':  'application/json',
@@ -87,29 +158,68 @@ async function sendWhatsAppAdmin(orderData, message) {
         customerPhone: orderData.phone,
         message:       message,
       }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(5000),
     });
-    console.log('[WA Admin] ✅ Order alert sent to 01001982117');
+
+    const text = await res.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch (e) {}
+
+    if (!res.ok) {
+      console.error(`[WA Admin] Alert failed: HTTP ${res.status}`, text.slice(0, 400));
+      return false;
+    }
+    if (data && data.success === false) {
+      console.error('[WA Admin] Alert rejected by service:', String(data.error || text).slice(0, 400));
+      return false;
+    }
+
+    console.log('[WA Admin] Alert accepted for order', orderData.orderNumber);
+    return true;
   } catch (err) {
-    console.warn('[WA Admin Alert]', err.message);
+    console.error('[WA Admin] Alert request failed:', err.name, err.message);
+    return false;
   }
 }
 
 async function sendTelegram(message, replyMarkup = null) {
   const token  = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID || '7242279880';
-  if (!token || !chatId) return;
-  try {
-    const body = { chat_id: chatId, text: message, parse_mode: 'HTML' };
-    if (replyMarkup) body.reply_markup = replyMarkup;
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  } catch (e) {
-    console.error('[Telegram]', e.message);
+  if (!token || !chatId) {
+    console.error('[Telegram] Skipped: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not configured');
+    return false;
   }
+
+  const body = { chat_id: chatId, text: message, parse_mode: 'HTML' };
+  if (replyMarkup) body.reply_markup = replyMarkup;
+  const payload = JSON.stringify(body);
+  const deadline = Date.now() + 4500; // total budget for this notification
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 250) break;
+    try {
+      const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    payload,
+        signal:  AbortSignal.timeout(Math.min(4000, remaining)),
+      });
+      const text = await resp.text();
+      if (resp.ok) {
+        console.log(`[Telegram] sent (attempt ${attempt})`);
+        return true;
+      }
+      console.error(`[Telegram] HTTP ${resp.status} (attempt ${attempt}):`, text.slice(0, 500));
+      if (resp.status >= 400 && resp.status < 500) return false;
+    } catch (e) {
+      console.error(`[Telegram] attempt ${attempt} failed:`, e.name, e.message);
+    }
+    if (attempt === 1) await new Promise(r => setTimeout(r, 300));
+  }
+
+  console.error('[Telegram] gave up after retries — the order was saved but the alert was not delivered');
+  return false;
 }
 
 export default async function handler(req, res) {
@@ -157,10 +267,8 @@ export default async function handler(req, res) {
     // Items array (supports items or cart)
     const items = Array.isArray(body.items) ? body.items : (Array.isArray(body.cart) ? body.cart : (Array.isArray(c.items) ? c.items : []));
 
-    // Financials
-    const shipping = Number(body.shipping ?? body.shippingCost ?? c.shipping ?? 0);
-    const discount = Number(body.discount ?? c.discount ?? 0);
-    const total    = Number(body.total ?? body.finalTotal ?? c.total ?? 0);
+    // Money is computed on the server below. The request body is only allowed to name a promo code.
+    const promoCode = body.promo_code || body.promoCode || body.code || c.promo_code || '';
 
     if (!name) {
       return res.status(400).json({ success: false, error: 'برجاء كتابة الاسم بالكامل' });
@@ -178,35 +286,42 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: 'سلة المشتريات فارغة' });
     }
 
-    // Fetch cost prices of items from products table to snapshot them
-    const { data: dbProducts } = await supabase
+    // Prices come from the products table, never from the request body
+    const { data: dbProducts, error: productsError } = await supabase
       .from('products')
-      .select('id, cost_price');
-    const costMap = {};
-    if (dbProducts) {
-      dbProducts.forEach(p => {
-        costMap[p.id] = Number(p.cost_price || 0);
-      });
-    }
+      .select('id, name, price, cost_price, discount_type, discount_value');
+    if (productsError) throw productsError;
 
-    const safeItems = items.map(item => {
+    const productMap = new Map((dbProducts || []).map(p => [String(p.id), p]));
+    const safeItems = [];
+
+    for (const item of items) {
       const itemId = String(item.id || '').substring(0, 100);
-      return {
+      const product = productMap.get(itemId);
+      if (!product) {
+        return res.status(400).json({ success: false, error: 'أحد المنتجات في السلة لم يعد متوفراً. برجاء تحديث السلة والمحاولة مرة أخرى.' });
+      }
+      safeItems.push({
         id:         itemId,
-        name:       String(item.name || item.title || '').substring(0, 200),
-        price:      Number(item.price || item.finalPrice || 0),
+        name:       String(product.name || '').substring(0, 200),
+        price:      Number(product.price || 0),
         qty:        Math.max(1, Math.min(99, parseInt(item.qty || item.quantity) || 1)),
         size:       item.size  ? String(item.size).substring(0, 10)  : null,
         color:      item.color ? String(item.color).substring(0, 50) : null,
-        finalPrice: Number(item.finalPrice || item.price || 0),
-        cost_price: costMap[itemId] || 0
-      };
-    });
+        finalPrice: serverUnitPrice(product),
+        cost_price: Number(product.cost_price || 0)
+      });
+    }
 
-    const calcSubtotal   = safeItems.reduce((s, i) => s + i.finalPrice * i.qty, 0);
-    const parsedShipping = Math.max(0, shipping);
-    const parsedDiscount = Math.max(0, discount);
-    const parsedTotal    = total > 0 ? Math.round(total) : Math.max(0, Math.round(calcSubtotal - parsedDiscount + parsedShipping));
+    const calcSubtotal   = safeItems.reduce((sum, i) => sum + i.finalPrice * i.qty, 0);
+    const parsedShipping = Math.max(0, shippingForGovernorate(rawGov));
+
+    const promoResult = await resolvePromo(promoCode, calcSubtotal);
+    if (promoResult.error) {
+      return res.status(400).json({ success: false, error: promoResult.error });
+    }
+    const parsedDiscount = Math.max(0, Math.round(promoResult.discount || 0));
+    const parsedTotal    = Math.max(0, Math.round(calcSubtotal - parsedDiscount + parsedShipping));
     const orderNumber    = generateOrderNumber();
 
     const { data, error } = await supabase
@@ -230,8 +345,8 @@ export default async function handler(req, res) {
 
     if (error) throw error;
 
-    // ── WhatsApp customer receipt (fire and forget) ──────────
-    sendWhatsAppReceipt({
+    // ── WhatsApp customer receipt (runs in parallel with the Telegram alert) ──
+    const waReceiptPromise = sendWhatsAppReceipt({
       phone:        phone,
       customerName: name,
       orderNumber:  orderNumber,
@@ -245,7 +360,7 @@ export default async function handler(req, res) {
       notes:        notes || '',
     });
 
-    // Telegram notification (fire and forget)
+    // Telegram notification
     const itemsText = safeItems
       .map(i => `• ${i.name} [${i.size || 'N/A'}] ×${i.qty} = EGP ${i.finalPrice * i.qty}`)
       .join('\n');
@@ -265,7 +380,7 @@ export default async function handler(req, res) {
 
     const discountLine = parsedDiscount > 0 ? `🏷️ <b>الخصم:</b> -EGP ${parsedDiscount}\n` : '';
 
-    sendTelegram(
+    const telegramOk = await sendTelegram(
       `━━━━━━━━━━━━━━ 🛒 <b>طلب جديد!</b> ━━━━━━━━━━━━━━\n` +
       `🆔 <b>رقم الطلب:</b> <code>${orderNumber}</code>\n` +
       `👤 <b>العميل:</b> ${name}\n` +
@@ -281,6 +396,7 @@ export default async function handler(req, res) {
       `✅ <b>الإجمالي المطلوب:</b> EGP ${parsedTotal}`,
       inlineKeyboard
     );
+    const waReceiptOk = await waReceiptPromise;
 
     // WhatsApp Admin Notification to 01001982117
     const waItemsList = safeItems
@@ -339,6 +455,14 @@ export default async function handler(req, res) {
       id:           data.id,
       order_id:     data.order_number,
       order_number: data.order_number,
+      subtotal:     calcSubtotal,
+      discount:     parsedDiscount,
+      shipping:     parsedShipping,
+      total:        parsedTotal,
+      notifications: {
+        telegram:         telegramOk === true,
+        whatsapp_receipt: waReceiptOk === true,
+      },
     });
 
   } catch (err) {

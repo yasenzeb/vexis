@@ -717,9 +717,37 @@ tbody td{padding:12px 14px;vertical-align:middle}
 const SESSION_KEY='kadry_admin_auth';
 const MAX_ATTEMPTS=5;
 let loginAttempts=0,lockUntil=0;
+
+/* The session is a signed token with an expiry, never the password. */
+function readSession(){
+  try{
+    const raw=localStorage.getItem(SESSION_KEY);
+    if(!raw)return null;
+    const s=JSON.parse(raw);
+    if(!s||!s.token||!s.exp||s.exp<=Date.now()){
+      localStorage.removeItem(SESSION_KEY);
+      return null;
+    }
+    return s;
+  }catch(e){
+    /* older builds stored the plain password here — drop it */
+    localStorage.removeItem(SESSION_KEY);
+    return null;
+  }
+}
+function showLogin(message){
+  localStorage.removeItem(SESSION_KEY);
+  const app=document.getElementById('admin-app');
+  if(app)app.classList.remove('visible');
+  const ls=document.getElementById('login-screen');
+  if(ls)ls.style.display='flex';
+  if(message){
+    const e=document.getElementById('login-error');
+    if(e)e.textContent=message;
+  }
+}
 function checkAuth(){
-  const saved=localStorage.getItem(SESSION_KEY);
-  if(saved)showApp();
+  if(readSession())showApp();
 }
 async function doLogin() {
     if (Date.now() < lockUntil) {
@@ -748,9 +776,12 @@ async function doLogin() {
 
         const data = await resp.json();
 
-        if (data.success) {
+        if (data.success && data.token) {
             loginAttempts = 0;
-            localStorage.setItem(SESSION_KEY, password);
+            localStorage.setItem(SESSION_KEY, JSON.stringify({
+                token: data.token,
+                exp: Date.now() + (Number(data.expires_in) || 43200) * 1000
+            }));
             showApp();
             return;
         }
@@ -823,13 +854,18 @@ function toast(msg,type='success'){
 
 /* ══ API ══ */
 async function api(method,path,body){
-  const pw=localStorage.getItem(SESSION_KEY)||'';
-  const opts={method,credentials:'same-origin',headers:{'Content-Type':'application/json','x-admin-password':pw}};
+  const session=readSession();
+  const token=session?session.token:'';
+  const opts={method,credentials:'same-origin',headers:{'Content-Type':'application/json','x-admin-token':token}};
   if(body)opts.body=JSON.stringify(body);
   console.log('[api] →', method, path, body||'');
   try{
     const res=await fetch(path,opts);
     console.log('[api] ← status', res.status, path);
+    if(res.status===401){
+      showLogin('انتهت الجلسة. برجاء تسجيل الدخول من جديد.');
+      return {success:false,error:'انتهت الجلسة. برجاء تسجيل الدخول من جديد.'};
+    }
     const json=await res.json();
     console.log('[api] ← body', path, json);
     return json;

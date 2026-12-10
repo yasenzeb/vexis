@@ -10,15 +10,26 @@ const supabase = createClient(
 async function sendTelegram(message) {
   const token  = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID || '7242279880';
-  if (!token || !chatId) return;
+  if (!token || !chatId) {
+    console.error('[Telegram/Review] Skipped: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not configured');
+    return false;
+  }
   try {
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId, text: message, parse_mode: 'HTML' }),
+      signal: AbortSignal.timeout(4000),
     });
+    const text = await resp.text();
+    if (!resp.ok) {
+      console.error(`[Telegram/Review] HTTP ${resp.status}:`, text.slice(0, 500));
+      return false;
+    }
+    return true;
   } catch (e) {
-    console.error('[Telegram/Review]', e.message);
+    console.error('[Telegram/Review]', e.name, e.message);
+    return false;
   }
 }
 

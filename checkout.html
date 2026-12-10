@@ -549,11 +549,10 @@ function checkoutPage() {
           address:     this.form.address.trim(),
           notes:       this.form.notes.trim()
         },
-        items:    this.cart,
-        subtotal: this.subtotal,
-        discount: this.promoDiscount,
-        shipping: this.shippingCost,
-        total:    this.finalTotal
+        items:      this.cart,
+        // The server prices the cart, validates the promo code and computes the total.
+        // Nothing money-related is sent from here any more.
+        promo_code: this.appliedPromo ? this.appliedPromo.code : ''
       };
 
       try {
